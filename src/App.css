@@ -1,208 +1,105 @@
-.logo.vite:hover {
-  filter: drop-shadow(0 0 2em #747bff);
-}
-
-.logo.react:hover {
-  filter: drop-shadow(0 0 2em #61dafb);
-}
 :root {
-  font-family: Inter, Avenir, Helvetica, Arial, sans-serif;
-  font-size: 16px;
-  line-height: 24px;
-  font-weight: 400;
-
-  color: #0f0f0f;
-  background-color: #f6f6f6;
-
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  -webkit-text-size-adjust: 100%;
+  font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  color: #10233f;
+  background:
+    radial-gradient(circle at top left, rgba(22, 119, 255, 0.12), transparent 28%),
+    radial-gradient(circle at top right, rgba(82, 196, 26, 0.1), transparent 24%),
+    linear-gradient(180deg, #f4f8ff 0%, #edf3fb 100%);
 }
 
-.container {
-  margin: 0;
-  padding-top: 10vh;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  text-align: center;
-}
-
-.logo {
-  height: 6em;
-  padding: 1.5em;
-  will-change: filter;
-  transition: 0.75s;
-}
-
-.logo.tauri:hover {
-  filter: drop-shadow(0 0 2em #24c8db);
-}
-
-.row {
-  display: flex;
-  justify-content: center;
-}
-
-a {
-  font-weight: 500;
-  color: #646cff;
-  text-decoration: inherit;
-}
-
-a:hover {
-  color: #535bf2;
-}
-
-h1 {
-  text-align: center;
-}
-
-input,
-button {
-  border-radius: 8px;
-  border: 1px solid transparent;
-  padding: 0.6em 1.2em;
-  font-size: 1em;
-  font-weight: 500;
-  font-family: inherit;
-  color: #0f0f0f;
-  background-color: #ffffff;
-  transition: border-color 0.25s;
-  box-shadow: 0 2px 2px rgba(0, 0, 0, 0.2);
-}
-
-button {
-  cursor: pointer;
-}
-
-button:hover {
-  border-color: #396cd8;
-}
-button:active {
-  border-color: #396cd8;
-  background-color: #e8e8e8;
-}
-
-input,
-button {
-  outline: none;
-}
-
-#greet-input {
-  margin-right: 5px;
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    color: #f6f6f6;
-    background-color: #2f2f2f;
-  }
-
-  a:hover {
-    color: #24c8db;
-  }
-
-  input,
-  button {
-    color: #ffffff;
-    background-color: #0f0f0f98;
-  }
-  button:active {
-    background-color: #0f0f0f69;
-  }
-}
-
-/* 全局样式 */
 body {
   margin: 0;
-  padding: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
-    'Noto Sans', sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol',
-    'Noto Color Emoji';
-}
-
-/* 应用布局 */
-.app-layout {
-  min-height: 100vh;
-}
-
-/* 头部样式 */
-.app-header {
-  display: flex;
-  align-items: center;
-  padding: 0 20px;
-}
-
-.app-title {
-  color: white;
-  font-size: 18px;
-  font-weight: bold;
-  margin-right: 30px;
-}
-
-.app-header .ant-menu {
-  flex: 1;
+  min-width: 1200px;
   background: transparent;
 }
 
-.export-button {
-  margin-left: 20px;
+#root {
+  min-height: 100vh;
 }
 
-/* 内容区域 */
-.app-content {
-  padding: 0;
-  background: #f0f2f5;
-  min-height: calc(100vh - 134px);
+.app-shell {
+  min-height: 100vh;
+  background: transparent;
 }
 
-/* 页脚 */
-.app-footer {
-  text-align: center;
-  padding: 15px;
-  background: #001529;
-  color: rgba(255, 255, 255, 0.65);
-}
-
-/* 加载动画 */
-.loading-spinner {
+.app-header-bar {
   display: flex;
-  justify-content: center;
+  justify-content: space-between;
   align-items: center;
-  height: 100%;
-  margin-top: 100px;
+  gap: 16px;
+  padding: 20px 24px;
+  height: auto;
+  background: linear-gradient(135deg, #0d2347, #15407d);
 }
 
-/* 表格样式 */
-.ant-table-cell {
-  vertical-align: top;
+.app-content-shell {
+  padding: 24px;
 }
 
-/* 课程单元格样式 */
-.course-cell {
-  padding: 8px;
-  border-radius: 4px;
-  height: 100%;
+.center-shell {
+  min-height: 240px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-/* 响应式布局 */
-@media (max-width: 768px) {
-  .app-header {
+.project-card {
+  border-radius: 16px;
+  box-shadow: 0 14px 36px rgba(17, 44, 79, 0.08);
+}
+
+.summary-text {
+  color: #4b5f7d;
+  line-height: 1.8;
+}
+
+.workspace-shell {
+  min-height: 100vh;
+  padding: 20px;
+  background:
+    radial-gradient(circle at 0% 0%, rgba(24, 144, 255, 0.12), transparent 22%),
+    linear-gradient(180deg, #f2f7ff 0%, #edf2f7 100%);
+}
+
+.workspace-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.workspace-card {
+  border-radius: 18px;
+  box-shadow: 0 12px 30px rgba(17, 44, 79, 0.08);
+  margin-bottom: 20px;
+}
+
+.workspace-content {
+  margin-bottom: 20px;
+}
+
+.lesson-pill {
+  border-left: 4px solid #1677ff;
+  background: #f7fbff;
+  border-radius: 10px;
+  padding: 8px 10px;
+  line-height: 1.5;
+  box-shadow: inset 0 0 0 1px rgba(22, 119, 255, 0.08);
+}
+
+.muted-text {
+  color: #98a7bb;
+}
+
+@media (max-width: 1280px) {
+  body {
+    min-width: 0;
+  }
+
+  .app-header-bar,
+  .workspace-header {
     flex-direction: column;
-    height: auto;
-    padding: 10px;
-  }
-  
-  .app-title {
-    margin-bottom: 10px;
-    margin-right: 0;
-  }
-  
-  .export-button {
-    margin-top: 10px;
-    margin-left: 0;
+    align-items: stretch;
   }
 }
