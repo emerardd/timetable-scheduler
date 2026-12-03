@@ -12,9 +12,9 @@
   "app": {
     "windows": [
       {
-        "title": "timetablescheduler",
-        "width": 800,
-        "height": 600,
+        "title": "教务排课",
+        "width": 1320,
+        "height": 840,
         "label": "main"
       }
     ],

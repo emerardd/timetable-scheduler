@@ -5,11 +5,12 @@
 - 项目管理与本地 JSON 持久化
 - 年级、班级、科目、教师、教室 CRUD
 - 课程需求配置
-- 启发式自动排课
+- 班级、教师、课程需求 Excel 模板与批量导入
+- 启发式自动排课，支持禁排时段、教室类型和容量、教师周课时上限和连堂偏好
 - 冲突校验与未排课提示
-- 手动移动 / 互换课程
+- 手动移课、互换、补课，锁定的课程在重排时保留
 - 班级、教师、教室、总览课表视图
-- 课表导出为 CSV / Excel
+- 导出分对象的 Excel 周课表及 CSV 明细，存在冲突或欠缺课时时可导出标记为草稿的文件
 - 项目备份导入导出
 
 ## 当前架构
@@ -21,30 +22,40 @@
 ## 开发命令
 
 ```bash
+npm ci
 npm run typecheck
-npm run lint
 npm run build
 npm run tauri dev
-npm run check:rust
+cargo test --locked --manifest-path src-tauri/Cargo.toml
+npm run tauri -- build -- --locked
 ```
+
+## 排课流程
+
+1. 新建学期项目，在侧栏的「节次与时段」设置每周上课天数、节次、上课时间和休息时段。课表工作台的「录入排课资料」可直接打开尚需填写的资料。
+2. 下载班级模板，按年级和班号导入班级。先在软件中录入科目和教室，再用科目代码导入教师。教师表中的多个科目代码可用逗号分隔。
+3. 下载课程需求模板，用年级、班号和科目代码录入周课时。可填写指定教师和教室类型。导入会更新匹配的记录并添加新记录。表格校验有错误时，修改提示中的行号后重新导入。
+4. 生成排课方案，查看与当前课表的差异，再应用或放弃。应用后可在本次操作中恢复上一张课表。点击课程可移动、互换、锁定或修改教师禁排。调整后默认仅修复冲突与补排缺课，保留其他现有安排。
+5. 在工作台切换全校、班级、教师或教室。Excel 包含周课表和课程明细，全校文件还包含各班的每日、每周课时统计。学期备份可从项目列表导入。
 
 ## 当前限制
 
 - 仅支持本地单机使用
 - 只支持按周排课，不支持单双周、周次差异课
 - 只支持固定行政班排课，不支持复杂走班
-- PDF 导出未纳入首批范围
+- 打印使用导出的 Excel 周课表，可在 Excel 或 WPS 中选择纸张和缩放比例
 - 自动排课目前采用可解释的启发式策略，不是最优求解器
 
 ## 主要目录
 
-- `src/App.tsx`: 项目列表与应用壳
-- `src/components/SchedulerWorkspace.tsx`: 7 步工作区主流程
-- `src/services/projectService.ts`: Tauri 命令封装
-- `src/types/index.ts`: 前后端共享的前端类型镜像
-- `src-tauri/src/lib.rs`: 项目存储、排课、校验、导出命令
-
-## 验证状态
-
-- Rust 侧已通过 `cargo check`
-- 当前环境缺少可用的 `npm`，因此前端 `typecheck/build` 需要在有 Node.js 的环境中运行确认
+| 文件 | 职责 |
+| --- | --- |
+| `src/App.tsx` | 项目列表与应用壳 |
+| `src/components/SchedulerWorkspace.tsx` | 工作台导航、方案生成、应用和撤销 |
+| `src/components/TimetableWorkbench.tsx` | 周课表、课程详情、排课事项和方案对照 |
+| `src/components/ProjectSettings.tsx` | 学期资料录入与编辑 |
+| `src/services/projectService.ts` | Tauri 命令封装 |
+| `src/types/index.ts` | 前端项目与课表类型 |
+| `src-tauri/src/lib.rs` | 桌面命令、项目存储和导出 |
+| `src-tauri/src/scheduling.rs` | 排课约束、生成及校验 |
+| `src-tauri/src/model.rs` | 项目与课表文件结构 |

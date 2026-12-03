@@ -1,10 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import * as XLSX from "xlsx";
+import { createTimetableWorkbook } from "./timetableWorkbook";
+import { readClassRows } from "./workbookImport";
 import {
   ExportFormat,
   ExportType,
-  ImportedClassRow,
   ImportedClassesResult,
   ProjectDocument,
   ProjectSummary,
@@ -72,53 +73,27 @@ export const projectService = {
     return invoke<ProjectDocument>("import_project_backup", { path });
   },
 
-  async exportProjectBackup(projectId: string, projectName: string): Promise<void> {
+  async exportProjectBackup(projectId: string, projectName: string): Promise<boolean> {
     ensureTauri();
     const path = await save({
       title: "导出项目备份",
       defaultPath: `${projectName}-backup.json`,
       filters: [{ name: "JSON", extensions: ["json"] }],
     });
-    if (!path) return;
+    if (!path) return false;
     await invoke<void>("export_project_backup", { projectId, path });
+    return true;
   },
 
   async importClassesFromWorkbook(file: File): Promise<ImportedClassesResult> {
-    const data = await file.arrayBuffer();
-    const workbook = XLSX.read(data, { type: "array" });
-    const sheet = workbook.Sheets[workbook.SheetNames[0]];
-    const rows = XLSX.utils.sheet_to_json<(string | number | undefined)[]>(sheet, { header: 1 });
-    const parsedRows: ImportedClassRow[] = rows
-      .slice(1)
-      .map((row) => ({
-        grade: String(row[0] ?? "").trim(),
-        classNumber: Number(row[1] ?? 0) || 1,
-        className: String(row[2] ?? "").trim(),
-        studentCount: Number(row[3] ?? 0) || 40,
-        classTeacher: row[4] ? String(row[4]).trim() : undefined,
-        description: row[5] ? String(row[5]).trim() : undefined,
-      }))
-      .filter((row) => row.grade && row.className);
-
     ensureTauri();
+    const parsedRows = await readClassRows(file);
     return invoke<ImportedClassesResult>("import_classes_from_excel", { rows: parsedRows });
   },
 
-  downloadClassTemplate() {
-    const worksheet = XLSX.utils.aoa_to_sheet([
-      ["年级", "班号", "班级名称", "学生人数", "班主任", "备注"],
-      ["高一", 1, "高一(1)班", 45, "张老师", "重点班"],
-      ["高一", 2, "高一(2)班", 42, "李老师", ""],
-      ["高二", 1, "高二(1)班", 40, "王老师", "理科班"],
-    ]);
-    const workbook = XLSX.utils.book_new();
-    XLSX.utils.book_append_sheet(workbook, worksheet, "班级模板");
-    XLSX.writeFile(workbook, "班级导入模板.xlsx");
-  },
-
-  async generateSchedule(project: ProjectDocument): Promise<ProjectDocument> {
+  async generateSchedule(project: ProjectDocument, mode: "all" | "issues" = "all"): Promise<ProjectDocument> {
     ensureTauri();
-    return invoke<ProjectDocument>("generate_schedule", { project });
+    return invoke<ProjectDocument>("generate_schedule", { project, mode });
   },
 
   async validateSchedule(project: ProjectDocument): Promise<ScheduleData> {
@@ -130,44 +105,22 @@ export const projectService = {
     project: ProjectDocument,
     exportType: ExportType,
     format: ExportFormat,
-    targetId?: string
-  ): Promise<void> {
+    targetId?: string,
+    draftExport = false
+  ): Promise<boolean> {
     ensureTauri();
     const extension = format === "excel" ? "xlsx" : "csv";
     const path = await save({
       title: "导出课表",
-      defaultPath: `${project.meta.name}-${exportType}.${extension}`,
+      defaultPath: `${project.meta.name.replace(/[<>:"/\\|?*]/g, "-")}-${({ master: "总课表", class: "班级课表", teacher: "教师课表", room: "教室课表" })[exportType]}${draftExport ? "-草稿" : ""}.${extension}`,
       filters: [{ name: extension.toUpperCase(), extensions: [extension] }],
     });
-    if (!path) return;
+    if (!path) return false;
 
     let workbookBase64: string | undefined;
     if (format === "excel") {
-      const filteredLessons = project.schedule.lessons.filter((lesson) => {
-        if (exportType === "class" && targetId) return lesson.classId === targetId;
-        if (exportType === "teacher" && targetId) return lesson.teacherId === targetId;
-        if (exportType === "room" && targetId) return lesson.roomId === targetId;
-        return true;
-      });
-      const rows = filteredLessons.map((lesson) => {
-        const classInfo = project.classes.find((item) => item.id === lesson.classId);
-        const subject = project.subjects.find((item) => item.id === lesson.subjectId);
-        const teacher = project.teachers.find((item) => item.id === lesson.teacherId);
-        const room = project.rooms.find((item) => item.id === lesson.roomId);
-        return {
-          班级: classInfo?.name ?? lesson.classId,
-          科目: subject?.name ?? lesson.subjectId,
-          教师: teacher?.name ?? lesson.teacherId,
-          教室: room?.name ?? lesson.roomId,
-          星期: lesson.day,
-          节次: lesson.period,
-          时长: lesson.duration,
-        };
-      });
-      const worksheet = XLSX.utils.json_to_sheet(rows);
-      const workbook = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(workbook, worksheet, "课表");
-      const buffer = XLSX.write(workbook, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
+      const workbook = createTimetableWorkbook(project, exportType, targetId, draftExport);
+      const buffer = XLSX.write(workbook, { type: "array", bookType: "xlsx", cellStyles: true, compression: true }) as ArrayBuffer;
       workbookBase64 = arrayBufferToBase64(buffer);
     }
 
@@ -178,9 +131,10 @@ export const projectService = {
         format,
         targetId: targetId ?? null,
         path,
-        includeEmptySlots: project.exportSettings.includeEmptySlots,
+        draftExport,
         workbookBase64,
       },
     });
+    return true;
   },
 };

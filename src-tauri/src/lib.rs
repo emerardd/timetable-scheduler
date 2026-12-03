@@ -2,189 +2,18 @@ use csv::Writer;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tauri::{AppHandle, Manager, State};
 
+mod model;
+mod scheduling;
+
+pub use model::*;
+use scheduling::{build_schedule, empty_schedule, refresh_schedule, schedule_status};
+
 static ID_COUNTER: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct TimeSlot {
-    pub day: u8,
-    pub period: u8,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct BreakTime {
-    pub after_period: u8,
-    pub duration: u16,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TimetableFormat {
-    pub days_per_week: u8,
-    pub periods_per_day: u8,
-    pub period_duration: u16,
-    pub start_time: String,
-    pub break_times: Vec<BreakTime>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectMeta {
-    pub id: String,
-    pub name: String,
-    pub school_name: String,
-    pub term_name: String,
-    pub status: String,
-    pub created_at: u64,
-    pub updated_at: u64,
-    pub last_opened_at: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Grade {
-    pub id: String,
-    pub name: String,
-    pub order: u16,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Class {
-    pub id: String,
-    pub grade_id: String,
-    pub class_number: u16,
-    pub name: String,
-    pub student_count: u16,
-    pub class_teacher: Option<String>,
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Subject {
-    pub id: String,
-    pub name: String,
-    pub code: String,
-    pub color: String,
-    pub weekly_hours_default: u16,
-    pub requires_special_room: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Teacher {
-    pub id: String,
-    pub name: String,
-    pub subject_ids: Vec<String>,
-    pub max_lessons_per_week: u16,
-    pub unavailable_slots: Vec<TimeSlot>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Room {
-    pub id: String,
-    pub name: String,
-    pub room_type: String,
-    pub capacity: u16,
-    pub unavailable_slots: Vec<TimeSlot>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Requirement {
-    pub id: String,
-    pub class_id: String,
-    pub subject_id: String,
-    pub weekly_lessons: u16,
-    pub assigned_teacher_id: Option<String>,
-    pub candidate_teacher_ids: Vec<String>,
-    pub preferred_room_type: Option<String>,
-    pub prefer_double_periods: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Lesson {
-    pub id: String,
-    pub requirement_id: String,
-    pub class_id: String,
-    pub subject_id: String,
-    pub teacher_id: String,
-    pub room_id: String,
-    pub day: u8,
-    pub period: u8,
-    pub duration: u8,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleConflict {
-    pub severity: String,
-    pub kind: String,
-    pub message: String,
-    pub lesson_ids: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleGenerationInfo {
-    pub generated_at: Option<u64>,
-    pub strategy: String,
-    pub total_requirements: usize,
-    pub scheduled_lessons: usize,
-    pub unscheduled_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UnscheduledRequirement {
-    pub requirement_id: String,
-    pub class_id: String,
-    pub subject_id: String,
-    pub remaining_lessons: u16,
-    pub reason: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScheduleData {
-    pub lessons: Vec<Lesson>,
-    pub conflicts: Vec<ScheduleConflict>,
-    pub warnings: Vec<String>,
-    pub unscheduled: Vec<UnscheduledRequirement>,
-    pub generation_info: ScheduleGenerationInfo,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportSettings {
-    pub include_empty_slots: bool,
-    pub default_format: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProjectDocument {
-    pub meta: ProjectMeta,
-    pub format: TimetableFormat,
-    pub grades: Vec<Grade>,
-    pub classes: Vec<Class>,
-    pub subjects: Vec<Subject>,
-    pub teachers: Vec<Teacher>,
-    pub rooms: Vec<Room>,
-    pub requirements: Vec<Requirement>,
-    pub schedule: ScheduleData,
-    pub export_settings: ExportSettings,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -236,7 +65,8 @@ pub struct ExportScheduleRequest {
     pub format: String,
     pub target_id: Option<String>,
     pub path: String,
-    pub include_empty_slots: bool,
+    #[serde(default)]
+    pub draft_export: bool,
     pub workbook_base64: Option<String>,
 }
 
@@ -291,7 +121,7 @@ impl AppState {
     fn save_index(&self, index: &ProjectIndex) -> Result<(), String> {
         let content =
             serde_json::to_string_pretty(index).map_err(|err| format!("索引序列化失败: {err}"))?;
-        fs::write(self.index_path(), content).map_err(|err| format!("写入索引失败: {err}"))
+        write_atomic(&self.index_path(), content.as_bytes()).map_err(|err| format!("写入索引失败: {err}"))
     }
 
     fn rebuild_index_from_files(&self) -> ProjectIndex {
@@ -329,6 +159,18 @@ impl AppState {
             projects,
         }
     }
+}
+
+fn write_atomic(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    let temporary = path.with_extension(format!("{}.tmp", generate_id()));
+    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&temporary)?;
+    let result = file.write_all(content).and_then(|()| file.sync_all());
+    drop(file);
+    let result = result.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
 }
 
 #[tauri::command]
@@ -380,7 +222,7 @@ fn create_project(name: String, school_name: String, term_name: String, state: S
         schedule: empty_schedule(),
         export_settings: ExportSettings {
             include_empty_slots: true,
-            default_format: "csv".to_string(),
+            default_format: "excel".to_string(),
         },
     };
     save_project(project, state)
@@ -403,6 +245,9 @@ fn load_project(project_id: String, state: State<AppState>) -> Result<ProjectDoc
 #[tauri::command]
 fn save_project(mut project: ProjectDocument, state: State<AppState>) -> Result<ProjectDocument, String> {
     sanitize_project(&mut project);
+    let count_missing = project.schedule.generation_info.generated_at.is_some()
+        || !project.schedule.lessons.is_empty() || !project.schedule.unscheduled.is_empty();
+    refresh_schedule(&mut project, count_missing);
     project.meta.updated_at = timestamp_now();
     if project.meta.created_at == 0 {
         project.meta.created_at = project.meta.updated_at;
@@ -410,7 +255,7 @@ fn save_project(mut project: ProjectDocument, state: State<AppState>) -> Result<
 
     let content =
         serde_json::to_string_pretty(&project).map_err(|err| format!("项目序列化失败: {err}"))?;
-    fs::write(state.project_path(&project.meta.id), content)
+    write_atomic(&state.project_path(&project.meta.id), content.as_bytes())
         .map_err(|err| format!("写入项目失败: {err}"))?;
 
     let mut index = state.load_index();
@@ -504,10 +349,8 @@ fn duplicate_project(project_id: String, new_name: Option<String>, state: State<
 
 #[tauri::command]
 fn export_project_backup(project_id: String, path: String, state: State<AppState>) -> Result<(), String> {
-    let project = load_project(project_id, state)?;
-    let content =
-        serde_json::to_string_pretty(&project).map_err(|err| format!("备份序列化失败: {err}"))?;
-    fs::write(path, content).map_err(|err| format!("写入备份失败: {err}"))
+    let content = fs::read(state.project_path(&project_id)).map_err(|err| format!("读取项目失败: {err}"))?;
+    write_atomic(Path::new(&path), &content).map_err(|err| format!("写入备份失败: {err}"))
 }
 
 #[tauri::command]
@@ -565,15 +408,11 @@ fn import_classes_from_excel(rows: Vec<ImportedClassRow>) -> Result<ImportedClas
 }
 
 #[tauri::command]
-fn generate_schedule(mut project: ProjectDocument) -> Result<ProjectDocument, String> {
+fn generate_schedule(mut project: ProjectDocument, mode: Option<ReplanMode>) -> Result<ProjectDocument, String> {
     sanitize_project(&mut project);
-    let generated = build_schedule(&project)?;
+    let generated = build_schedule(&project, mode.unwrap_or_default())?;
     project.schedule = generated;
-    project.meta.status = if project.schedule.unscheduled.is_empty() && project.schedule.conflicts.is_empty() {
-        "scheduled".to_string()
-    } else {
-        "warning".to_string()
-    };
+    project.meta.status = schedule_status(&project, true).to_string();
     project.meta.updated_at = timestamp_now();
     Ok(project)
 }
@@ -581,37 +420,25 @@ fn generate_schedule(mut project: ProjectDocument) -> Result<ProjectDocument, St
 #[tauri::command]
 fn validate_schedule(mut project: ProjectDocument) -> Result<ScheduleData, String> {
     sanitize_project(&mut project);
-    let validation = validate_schedule_data(&project);
-    let scheduled_lessons = project.schedule.lessons.len();
-    let unscheduled_count = project.schedule.unscheduled.len();
-    Ok(ScheduleData {
-        lessons: project.schedule.lessons,
-        conflicts: validation.conflicts,
-        warnings: validation.warnings,
-        unscheduled: project.schedule.unscheduled,
-        generation_info: ScheduleGenerationInfo {
-            generated_at: project.schedule.generation_info.generated_at,
-            strategy: "manual-validation".to_string(),
-            total_requirements: project.requirements.len(),
-            scheduled_lessons,
-            unscheduled_count,
-        },
-    })
+    refresh_schedule(&mut project, true);
+    Ok(project.schedule)
 }
 
 #[tauri::command]
 fn export_schedule(request: ExportScheduleRequest) -> Result<(), String> {
+    let mut project = request.project.clone();
+    refresh_schedule(&mut project, true);
+    if project.schedule.lessons.is_empty() {
+        return Err("课表还没有已排课程".to_string());
+    }
+    if !request.draft_export && (!project.schedule.conflicts.is_empty() || !project.schedule.unscheduled.is_empty()) {
+        return Err("课表仍有硬冲突或未排课时，请导出草稿".to_string());
+    }
     match request.format.as_str() {
         "csv" => write_schedule_csv(&request),
         "excel" => write_schedule_excel(&request),
         other => Err(format!("不支持的导出格式: {other}")),
     }
-}
-
-#[derive(Debug, Clone)]
-struct ValidationReport {
-    conflicts: Vec<ScheduleConflict>,
-    warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -627,9 +454,8 @@ struct ExportRow {
 
 fn write_schedule_csv(request: &ExportScheduleRequest) -> Result<(), String> {
     let rows = flattened_rows(&request.project, &request.export_type, request.target_id.as_deref());
-    let mut writer = Writer::from_path(&request.path).map_err(|err| format!("创建导出文件失败: {err}"))?;
-    writer
-        .write_record([
+    let mut writer = Writer::from_writer(vec![0xef, 0xbb, 0xbf]);
+    let mut headings = vec![
             "班级",
             "科目",
             "教师",
@@ -637,23 +463,37 @@ fn write_schedule_csv(request: &ExportScheduleRequest) -> Result<(), String> {
             "星期",
             "节次",
             "时长",
-        ])
-        .map_err(|err| format!("写入表头失败: {err}"))?;
+    ];
+    if request.draft_export {
+        headings.push("课表状态");
+    }
+    writer.write_record(headings).map_err(|err| format!("写入表头失败: {err}"))?;
 
     for row in rows {
-        writer
-            .write_record([
-                row.class_name,
-                row.subject_name,
-                row.teacher_name,
-                row.room_name,
+        let mut fields = vec![
+                csv_text(row.class_name),
+                csv_text(row.subject_name),
+                csv_text(row.teacher_name),
+                csv_text(row.room_name),
                 row.day_label,
                 row.period_label,
                 row.duration.to_string(),
-            ])
-            .map_err(|err| format!("写入行失败: {err}"))?;
+        ];
+        if request.draft_export {
+            fields.push("草稿".to_string());
+        }
+        writer.write_record(fields).map_err(|err| format!("写入行失败: {err}"))?;
     }
-    writer.flush().map_err(|err| format!("刷新导出文件失败: {err}"))
+    let bytes = writer.into_inner().map_err(|err| format!("读取 CSV 失败: {err}"))?;
+    write_atomic(Path::new(&request.path), &bytes).map_err(|err| format!("写入 CSV 失败: {err}"))
+}
+
+fn csv_text(text: String) -> String {
+    if text.trim_start().starts_with(['=', '+', '-', '@']) {
+        format!("'{text}")
+    } else {
+        text
+    }
 }
 
 fn write_schedule_excel(request: &ExportScheduleRequest) -> Result<(), String> {
@@ -662,7 +502,7 @@ fn write_schedule_excel(request: &ExportScheduleRequest) -> Result<(), String> {
         .as_ref()
         .ok_or_else(|| "Excel 导出缺少工作簿数据".to_string())?;
     let bytes = base64_decode(base64)?;
-    fs::write(&request.path, bytes).map_err(|err| format!("写入 Excel 失败: {err}"))
+    write_atomic(Path::new(&request.path), &bytes).map_err(|err| format!("写入 Excel 失败: {err}"))
 }
 
 fn flattened_rows(project: &ProjectDocument, export_type: &str, target_id: Option<&str>) -> Vec<ExportRow> {
@@ -703,235 +543,6 @@ fn flattened_rows(project: &ProjectDocument, export_type: &str, target_id: Optio
             duration: lesson.duration,
         })
         .collect()
-}
-
-fn build_schedule(project: &ProjectDocument) -> Result<ScheduleData, String> {
-    let subject_map: HashMap<&str, &Subject> = project.subjects.iter().map(|item| (item.id.as_str(), item)).collect();
-    let class_map: HashMap<&str, &Class> = project.classes.iter().map(|item| (item.id.as_str(), item)).collect();
-
-    let mut lessons = Vec::new();
-    let mut unscheduled = Vec::new();
-    let mut class_slots: HashSet<(String, u8, u8)> = HashSet::new();
-    let mut teacher_slots: HashSet<(String, u8, u8)> = HashSet::new();
-    let mut room_slots: HashSet<(String, u8, u8)> = HashSet::new();
-    let mut teacher_loads: HashMap<String, u16> = HashMap::new();
-
-    let mut requirements = project.requirements.clone();
-    requirements.sort_by_key(|item| {
-        let teacher_count = available_teachers(item, project).len();
-        let has_room_type = item.preferred_room_type.is_some() as usize;
-        (teacher_count, has_room_type, usize::MAX - item.weekly_lessons as usize)
-    });
-
-    for requirement in requirements {
-        let class = class_map
-            .get(requirement.class_id.as_str())
-            .ok_or_else(|| "课程需求缺少班级".to_string())?;
-        let subject = subject_map
-            .get(requirement.subject_id.as_str())
-            .ok_or_else(|| "课程需求缺少科目".to_string())?;
-        let teacher_candidates = available_teachers(&requirement, project);
-        let room_candidates = available_rooms(&requirement, class, subject, project);
-
-        if teacher_candidates.is_empty() || room_candidates.is_empty() {
-            unscheduled.push(UnscheduledRequirement {
-                requirement_id: requirement.id.clone(),
-                class_id: requirement.class_id.clone(),
-                subject_id: requirement.subject_id.clone(),
-                remaining_lessons: requirement.weekly_lessons,
-                reason: "没有可用教师或教室".to_string(),
-            });
-            continue;
-        }
-
-        let mut scheduled = 0_u16;
-        let mut used_days = HashSet::new();
-        let duration = if requirement.prefer_double_periods && subject.requires_special_room {
-            2
-        } else {
-            1
-        };
-
-        'slots: for day in 1..=project.format.days_per_week {
-            for period in 1..=project.format.periods_per_day {
-                if period + duration - 1 > project.format.periods_per_day {
-                    continue;
-                }
-                if used_days.contains(&day) && scheduled + 1 < requirement.weekly_lessons {
-                    continue;
-                }
-
-                for teacher in &teacher_candidates {
-                    if teacher_loads.get(&teacher.id).copied().unwrap_or(0) >= teacher.max_lessons_per_week {
-                        continue;
-                    }
-                    if slot_blocked(&teacher.unavailable_slots, day, period, duration) {
-                        continue;
-                    }
-
-                    for room in &room_candidates {
-                        if slot_blocked(&room.unavailable_slots, day, period, duration) {
-                            continue;
-                        }
-                        if !is_slot_free(&class_slots, &requirement.class_id, day, period, duration)
-                            || !is_slot_free(&teacher_slots, &teacher.id, day, period, duration)
-                            || !is_slot_free(&room_slots, &room.id, day, period, duration)
-                        {
-                            continue;
-                        }
-
-                        let lesson = Lesson {
-                            id: generate_id(),
-                            requirement_id: requirement.id.clone(),
-                            class_id: requirement.class_id.clone(),
-                            subject_id: requirement.subject_id.clone(),
-                            teacher_id: teacher.id.clone(),
-                            room_id: room.id.clone(),
-                            day,
-                            period,
-                            duration,
-                        };
-                        occupy_slots(&mut class_slots, &requirement.class_id, day, period, duration);
-                        occupy_slots(&mut teacher_slots, &teacher.id, day, period, duration);
-                        occupy_slots(&mut room_slots, &room.id, day, period, duration);
-                        *teacher_loads.entry(teacher.id.clone()).or_insert(0) += duration as u16;
-                        lessons.push(lesson);
-                        used_days.insert(day);
-                        scheduled += duration as u16;
-                        if scheduled >= requirement.weekly_lessons {
-                            break 'slots;
-                        }
-                        continue 'slots;
-                    }
-                }
-            }
-        }
-
-        if scheduled < requirement.weekly_lessons {
-            unscheduled.push(UnscheduledRequirement {
-                requirement_id: requirement.id,
-                class_id: requirement.class_id,
-                subject_id: requirement.subject_id,
-                remaining_lessons: requirement.weekly_lessons - scheduled,
-                reason: "可用时间槽不足".to_string(),
-            });
-        }
-    }
-
-    let mut scheduled_project = project.clone();
-    scheduled_project.schedule.lessons = lessons.clone();
-    scheduled_project.schedule.unscheduled = unscheduled.clone();
-    let validation = validate_schedule_data(&scheduled_project);
-
-    Ok(ScheduleData {
-        lessons,
-        conflicts: validation.conflicts,
-        warnings: {
-            let mut warnings = validation.warnings;
-            if !unscheduled.is_empty() {
-                warnings.push(format!("共有 {} 个课程需求未完全排入课表", unscheduled.len()));
-            }
-            warnings
-        },
-        unscheduled,
-        generation_info: ScheduleGenerationInfo {
-            generated_at: Some(timestamp_now()),
-            strategy: "constraint-first-greedy".to_string(),
-            total_requirements: project.requirements.len(),
-            scheduled_lessons: scheduled_project.schedule.lessons.len(),
-            unscheduled_count: scheduled_project.schedule.unscheduled.len(),
-        },
-    })
-}
-
-fn validate_schedule_data(project: &ProjectDocument) -> ValidationReport {
-    let mut conflicts = Vec::new();
-    let mut warnings = Vec::new();
-    let class_map: HashMap<&str, &Class> = project.classes.iter().map(|item| (item.id.as_str(), item)).collect();
-    let teacher_map: HashMap<&str, &Teacher> = project.teachers.iter().map(|item| (item.id.as_str(), item)).collect();
-    let room_map: HashMap<&str, &Room> = project.rooms.iter().map(|item| (item.id.as_str(), item)).collect();
-    let subject_map: HashMap<&str, &Subject> = project.subjects.iter().map(|item| (item.id.as_str(), item)).collect();
-
-    let mut class_slots: HashMap<(String, u8, u8), Vec<String>> = HashMap::new();
-    let mut teacher_slots: HashMap<(String, u8, u8), Vec<String>> = HashMap::new();
-    let mut room_slots: HashMap<(String, u8, u8), Vec<String>> = HashMap::new();
-    let mut teacher_loads: HashMap<String, u16> = HashMap::new();
-
-    for lesson in &project.schedule.lessons {
-        for offset in 0..lesson.duration {
-            let period = lesson.period + offset;
-            class_slots
-                .entry((lesson.class_id.clone(), lesson.day, period))
-                .or_default()
-                .push(lesson.id.clone());
-            teacher_slots
-                .entry((lesson.teacher_id.clone(), lesson.day, period))
-                .or_default()
-                .push(lesson.id.clone());
-            room_slots
-                .entry((lesson.room_id.clone(), lesson.day, period))
-                .or_default()
-                .push(lesson.id.clone());
-        }
-        *teacher_loads.entry(lesson.teacher_id.clone()).or_insert(0) += lesson.duration as u16;
-
-        if let (Some(room), Some(class)) = (room_map.get(lesson.room_id.as_str()), class_map.get(lesson.class_id.as_str())) {
-            if room.capacity < class.student_count {
-                warnings.push(format!("教室 {} 容量低于班级 {} 人数", room.name, class.name));
-            }
-        }
-
-        if let (Some(room), Some(subject)) = (room_map.get(lesson.room_id.as_str()), subject_map.get(lesson.subject_id.as_str())) {
-            if subject.requires_special_room && room.room_type == "普通教室" {
-                warnings.push(format!("科目 {} 需要特殊教室，但排入了普通教室 {}", subject.name, room.name));
-            }
-        }
-
-        if let Some(teacher) = teacher_map.get(lesson.teacher_id.as_str()) {
-            if slot_blocked(&teacher.unavailable_slots, lesson.day, lesson.period, lesson.duration) {
-                conflicts.push(ScheduleConflict {
-                    severity: "error".to_string(),
-                    kind: "teacherUnavailable".to_string(),
-                    message: format!("教师 {} 在不可用时间被排课", teacher.name),
-                    lesson_ids: vec![lesson.id.clone()],
-                });
-            }
-        }
-    }
-
-    collect_slot_conflicts(class_slots, "classConflict", "同一班级同一时间有多门课", &mut conflicts);
-    collect_slot_conflicts(teacher_slots, "teacherConflict", "同一教师同一时间被分配到多个班级", &mut conflicts);
-    collect_slot_conflicts(room_slots, "roomConflict", "同一教室同一时间被重复占用", &mut conflicts);
-
-    for teacher in &project.teachers {
-        let load = teacher_loads.get(&teacher.id).copied().unwrap_or(0);
-        if load > teacher.max_lessons_per_week {
-            warnings.push(format!(
-                "教师 {} 周课时 {} 超过上限 {}",
-                teacher.name, load, teacher.max_lessons_per_week
-            ));
-        }
-    }
-
-    ValidationReport { conflicts, warnings }
-}
-
-fn collect_slot_conflicts(
-    map: HashMap<(String, u8, u8), Vec<String>>,
-    kind: &str,
-    message: &str,
-    conflicts: &mut Vec<ScheduleConflict>,
-) {
-    for (_slot, lesson_ids) in map {
-        if lesson_ids.len() > 1 {
-            conflicts.push(ScheduleConflict {
-                severity: "error".to_string(),
-                kind: kind.to_string(),
-                message: message.to_string(),
-                lesson_ids,
-            });
-        }
-    }
 }
 
 fn sanitize_project(project: &mut ProjectDocument) {
@@ -975,9 +586,6 @@ fn sanitize_project(project: &mut ProjectDocument) {
             && subject_ids.contains(&item.subject_id)
     });
 
-    let validation = validate_schedule_data(project);
-    project.schedule.conflicts = validation.conflicts;
-    project.schedule.warnings = validation.warnings;
 }
 
 fn summary_from_project(project: &ProjectDocument) -> ProjectSummary {
@@ -1018,84 +626,6 @@ fn summary_from_project(project: &ProjectDocument) -> ProjectSummary {
         lesson_count: project.schedule.lessons.len(),
         unscheduled_count: project.schedule.unscheduled.len(),
         conflict_count: project.schedule.conflicts.len(),
-    }
-}
-
-fn available_teachers<'a>(requirement: &Requirement, project: &'a ProjectDocument) -> Vec<&'a Teacher> {
-    if let Some(assigned) = &requirement.assigned_teacher_id {
-        return project
-            .teachers
-            .iter()
-            .filter(|teacher| teacher.id == *assigned)
-            .collect();
-    }
-
-    if !requirement.candidate_teacher_ids.is_empty() {
-        return project
-            .teachers
-            .iter()
-            .filter(|teacher| requirement.candidate_teacher_ids.contains(&teacher.id))
-            .collect();
-    }
-
-    project
-        .teachers
-        .iter()
-        .filter(|teacher| teacher.subject_ids.contains(&requirement.subject_id))
-        .collect()
-}
-
-fn available_rooms<'a>(
-    requirement: &Requirement,
-    class: &Class,
-    subject: &Subject,
-    project: &'a ProjectDocument,
-) -> Vec<&'a Room> {
-    project
-        .rooms
-        .iter()
-        .filter(|room| {
-            room.capacity >= class.student_count
-                && requirement
-                    .preferred_room_type
-                    .as_ref()
-                    .map(|room_type| room.room_type == *room_type)
-                    .unwrap_or(true)
-                && (!subject.requires_special_room || room.room_type != "普通教室")
-        })
-        .collect()
-}
-
-fn slot_blocked(slots: &[TimeSlot], day: u8, period: u8, duration: u8) -> bool {
-    (0..duration).any(|offset| {
-        let current_period = period + offset;
-        slots.iter().any(|slot| slot.day == day && slot.period == current_period)
-    })
-}
-
-fn is_slot_free(occupied: &HashSet<(String, u8, u8)>, owner_id: &str, day: u8, period: u8, duration: u8) -> bool {
-    (0..duration).all(|offset| !occupied.contains(&(owner_id.to_string(), day, period + offset)))
-}
-
-fn occupy_slots(occupied: &mut HashSet<(String, u8, u8)>, owner_id: &str, day: u8, period: u8, duration: u8) {
-    for offset in 0..duration {
-        occupied.insert((owner_id.to_string(), day, period + offset));
-    }
-}
-
-fn empty_schedule() -> ScheduleData {
-    ScheduleData {
-        lessons: Vec::new(),
-        conflicts: Vec::new(),
-        warnings: Vec::new(),
-        unscheduled: Vec::new(),
-        generation_info: ScheduleGenerationInfo {
-            generated_at: None,
-            strategy: "constraint-first-greedy".to_string(),
-            total_requirements: 0,
-            scheduled_lessons: 0,
-            unscheduled_count: 0,
-        },
     }
 }
 
@@ -1237,6 +767,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scheduling::validate_schedule_data;
 
     fn demo_project() -> ProjectDocument {
         let now = timestamp_now();
@@ -1322,9 +853,132 @@ mod tests {
     #[test]
     fn generates_schedule_lessons() {
         let project = demo_project();
-        let schedule = build_schedule(&project).expect("schedule should generate");
+        let schedule = build_schedule(&project, ReplanMode::All).expect("schedule should generate");
         assert!(!schedule.lessons.is_empty());
         assert!(schedule.conflicts.is_empty());
+    }
+
+    #[test]
+    fn fills_weekly_demand_with_double_and_single_periods() {
+        let mut project = demo_project();
+        project.requirements[0].weekly_lessons = 5;
+        project.requirements[0].prefer_double_periods = true;
+        let schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        let durations: Vec<_> = schedule.lessons.iter().map(|lesson| lesson.duration).collect();
+        assert_eq!(durations, [2, 2, 1]);
+        assert!(schedule.unscheduled.is_empty());
+    }
+
+    #[test]
+    fn respects_teacher_limit_and_reports_remaining_periods() {
+        let mut project = demo_project();
+        project.teachers[0].max_lessons_per_week = 3;
+        project.requirements[0].prefer_double_periods = true;
+        let schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        assert_eq!(schedule.lessons.iter().map(|lesson| lesson.duration).sum::<u8>(), 3);
+        assert_eq!(schedule.unscheduled[0].remaining_lessons, 1);
+        assert!(schedule.conflicts.is_empty());
+    }
+
+    #[test]
+    fn keeps_locked_lessons_when_regenerating_and_rejects_invalid_locks() {
+        let mut project = demo_project();
+        let mut locked = build_schedule(&project, ReplanMode::All).unwrap().lessons.remove(0);
+        locked.day = 5;
+        locked.period = 8;
+        locked.locked = true;
+        project.schedule.lessons.push(locked.clone());
+        let schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        let preserved = schedule.lessons.iter().find(|lesson| lesson.id == locked.id).unwrap();
+        assert_eq!((preserved.day, preserved.period, preserved.locked), (5, 8, true));
+        assert_eq!(schedule.lessons.iter().map(|lesson| lesson.duration).sum::<u8>(), 4);
+        project.rooms[0].unavailable_slots.push(TimeSlot { day: 5, period: 8 });
+        assert!(build_schedule(&project, ReplanMode::All).is_err());
+
+        let mut legacy = serde_json::to_value(locked).unwrap();
+        legacy.as_object_mut().unwrap().remove("locked");
+        assert!(!serde_json::from_value::<Lesson>(legacy).unwrap().locked);
+    }
+
+    #[test]
+    fn replans_conflicts_without_moving_valid_assignments() {
+        let mut project = demo_project();
+        project.schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        let changed = project.schedule.lessons[0].clone();
+        project.teachers[0].unavailable_slots.push(TimeSlot { day: changed.day, period: changed.period });
+        let before = serde_json::to_value(&project.schedule).unwrap();
+        let candidate = build_schedule(&project, ReplanMode::Issues).unwrap();
+        assert!(candidate.conflicts.is_empty());
+        assert!(candidate.unscheduled.is_empty());
+        assert!(!candidate.lessons.iter().any(|lesson| lesson.id == changed.id));
+        for original in &project.schedule.lessons[1..] {
+            let retained = candidate.lessons.iter().find(|lesson| lesson.id == original.id).unwrap();
+            assert_eq!(serde_json::to_value(retained).unwrap(), serde_json::to_value(original).unwrap());
+        }
+        assert_eq!(serde_json::to_value(&project.schedule).unwrap(), before);
+    }
+
+    #[test]
+    fn validates_room_availability_and_boundaries_after_manual_changes() {
+        let mut project = demo_project();
+        project.schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        let first = &mut project.schedule.lessons[0];
+        project.rooms[0].unavailable_slots.push(TimeSlot { day: first.day, period: first.period });
+        let second = &mut project.schedule.lessons[1];
+        second.period = 8;
+        second.duration = 2;
+        let report = validate_schedule_data(&project);
+        for kind in ["roomUnavailable", "invalidSlot", "requirementLoad"] {
+            assert!(report.conflicts.iter().any(|conflict| conflict.kind == kind));
+        }
+    }
+
+    #[test]
+    fn uses_single_periods_when_breaks_prevent_double_periods() {
+        let mut project = demo_project();
+        project.requirements[0].prefer_double_periods = true;
+        project.format.periods_per_day = 2;
+        project.format.break_times.push(BreakTime { after_period: 1, duration: 20, name: "课间".to_string() });
+        let schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        assert_eq!(schedule.lessons.len(), 4);
+        assert!(schedule.lessons.iter().all(|lesson| lesson.duration == 1));
+        assert!(schedule.unscheduled.is_empty());
+    }
+
+    #[test]
+    fn counts_missing_periods_after_removing_a_lesson() {
+        let mut project = demo_project();
+        project.schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        project.schedule.lessons.pop();
+        let schedule = validate_schedule(project).unwrap();
+        assert_eq!(schedule.unscheduled[0].remaining_lessons, 1);
+        assert_eq!(schedule.generation_info.scheduled_lessons, 3);
+    }
+
+    #[test]
+    fn exports_an_incomplete_schedule_only_with_draft_marking() {
+        let mut project = demo_project();
+        project.schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        project.schedule.lessons.pop();
+        let target = std::env::temp_dir().join(format!("timetable-{}.csv", generate_id()));
+        write_atomic(&target, b"previous file").unwrap();
+        let request = ExportScheduleRequest {
+            project,
+            export_type: "master".to_string(),
+            format: "csv".to_string(),
+            path: target.to_string_lossy().into_owned(),
+            target_id: None,
+            draft_export: false,
+            workbook_base64: None,
+        };
+        assert!(export_schedule(request.clone()).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"previous file");
+        export_schedule(ExportScheduleRequest { draft_export: true, ..request }).unwrap();
+        let result = fs::read_to_string(&target).unwrap();
+        fs::remove_file(&target).unwrap();
+        assert!(result.starts_with('\u{feff}'));
+        assert!(result.contains("课表状态"));
+        assert_eq!(result.matches("草稿").count(), 3);
     }
 
     #[test]
@@ -1346,6 +1000,7 @@ mod tests {
                 day: 1,
                 period: 1,
                 duration: 1,
+                locked: false,
             },
             Lesson {
                 id: generate_id(),
@@ -1357,6 +1012,7 @@ mod tests {
                 day: 1,
                 period: 1,
                 duration: 1,
+                locked: false,
             },
         ];
         let report = validate_schedule_data(&project);

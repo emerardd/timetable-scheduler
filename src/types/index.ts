@@ -91,6 +91,7 @@ export interface Lesson {
   day: number;
   period: number;
   duration: number;
+  locked?: boolean;
 }
 
 export interface ScheduleConflict {
@@ -243,7 +244,7 @@ export function createEmptyProject(): ProjectDocument {
     },
     exportSettings: {
       includeEmptySlots: true,
-      defaultFormat: "csv",
+      defaultFormat: "excel",
     },
   };
 }

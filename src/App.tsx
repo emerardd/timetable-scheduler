@@ -1,29 +1,23 @@
 import { useEffect, useState } from "react";
 import {
-  Alert,
   App as AntdApp,
   Button,
-  Card,
-  Col,
-  Empty,
+  Dropdown,
   Form,
   Input,
-  Layout,
   Modal,
-  Progress,
-  Row,
-  Space,
   Spin,
-  Statistic,
-  Tag,
-  Typography,
-  message,
 } from "antd";
 import {
+  ArrowRightOutlined,
+  CalendarOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownloadOutlined,
   EditOutlined,
+  EllipsisOutlined,
   FolderOpenOutlined,
   PlusOutlined,
   ReloadOutlined,
@@ -31,13 +25,11 @@ import {
 } from "@ant-design/icons";
 import SchedulerWorkspace from "./components/SchedulerWorkspace";
 import { projectService } from "./services/projectService";
-import { ProjectDocument, ProjectSummary, formatDateTime, getHealthColor } from "./types";
+import { ProjectDocument, ProjectSummary, formatDateTime } from "./types";
 import "./App.css";
 
-const { Header, Content } = Layout;
-const { Title, Text } = Typography;
-
 function App() {
+  const { message, modal } = AntdApp.useApp();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [activeProject, setActiveProject] = useState<ProjectDocument | null>(null);
@@ -45,8 +37,6 @@ function App() {
   const [modalVisible, setModalVisible] = useState(false);
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null);
   const [form] = Form.useForm<{ name: string; schoolName: string; termName: string }>();
-  const latestOpenedId = [...projects]
-    .sort((a, b) => (b.lastOpenedAt ?? 0) - (a.lastOpenedAt ?? 0))[0]?.id;
 
   const refreshProjects = async () => {
     setLoading(true);
@@ -144,175 +134,97 @@ function App() {
   };
 
   if (activeProject) {
-    return (
-      <AntdApp>
-        <SchedulerWorkspace
-          project={activeProject}
-          onBack={() => setActiveProject(null)}
-          onProjectUpdated={async (project) => {
-            setActiveProject(project);
-            await refreshProjects();
-          }}
-        />
-      </AntdApp>
-    );
+    return <SchedulerWorkspace
+      project={activeProject}
+      onBack={() => setActiveProject(null)}
+      onProjectUpdated={async (project) => {
+        setActiveProject(project);
+        await refreshProjects();
+      }}
+    />;
   }
 
   return (
-    <AntdApp>
-      <Layout className="app-shell">
-        <Header className="app-header-bar">
-          <div>
-            <Title level={3} style={{ color: "#fff", margin: 0 }}>
-              教务排课桌面系统
-            </Title>
-            <Text style={{ color: "rgba(255,255,255,0.72)" }}>
-              Tauri 本地项目流、排课、校验与导出一体化
-            </Text>
+    <>
+      <div className="home-shell">
+        <header className="home-topbar">
+          <div className="desktop-brand home-brand"><span className="brand-icon"><CalendarOutlined /></span><span>教务排课</span></div>
+          <div className="page-actions">
+            <Button icon={<ReloadOutlined />} onClick={() => void refreshProjects()}>刷新</Button>
+            <Button icon={<UploadOutlined />} onClick={() => void handleImportBackup()}>导入备份</Button>
           </div>
-          <Space>
-            <Button icon={<ReloadOutlined />} onClick={() => void refreshProjects()}>
-              刷新
-            </Button>
-            <Button icon={<UploadOutlined />} onClick={() => void handleImportBackup()}>
-              导入备份
-            </Button>
-            <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalVisible(true)}>
-              新建项目
-            </Button>
-          </Space>
-        </Header>
-        <Content className="app-content-shell">
-          <Row gutter={[20, 20]}>
-            <Col xs={24} xl={8}>
-              <Card>
-                <Space direction="vertical" size="large" style={{ width: "100%" }}>
-                  <Statistic title="项目总数" value={projects.length} />
-                  <Statistic
-                    title="已完成排课"
-                    value={projects.filter((item) => item.lessonCount > 0).length}
-                  />
-                  <Statistic
-                    title="存在风险项目"
-                    value={projects.filter((item) => item.healthStatus !== "healthy").length}
-                  />
-                </Space>
-              </Card>
-              <Alert
-                style={{ marginTop: 20 }}
-                type="info"
-                showIcon
-                message="当前交付形态"
-                description="这里默认以 Tauri 桌面版为唯一主交付形态。项目、备份、导出都走本地文件和 Tauri 命令。"
-              />
-            </Col>
-            <Col xs={24} xl={16}>
-              <Card title="项目工作台">
-                {loading ? (
-                  <div className="center-shell">
-                    <Spin size="large" />
-                  </div>
-                ) : projects.length === 0 ? (
-                  <Empty description="还没有项目，先创建一个排课项目吧" />
-                ) : (
-                  <Space direction="vertical" size="middle" style={{ width: "100%" }}>
-                    {projects.map((project) => (
-                      <Card
-                        key={project.id}
-                        className="project-card"
-                        size="small"
-                        title={
-                          <Space>
-                            <span>{project.name}</span>
-                            {project.id === latestOpenedId ? <Tag color="blue">最近打开</Tag> : null}
-                            <Tag color={getHealthColor(project.healthStatus)}>{project.healthStatus}</Tag>
-                            <Tag>{project.status}</Tag>
-                          </Space>
-                        }
-                        extra={<Text type="secondary">{project.schoolName} / {project.termName}</Text>}
-                      >
-                        <Row gutter={[16, 16]}>
-                          <Col xs={24} md={12}>
-                            <Progress percent={project.progressPercent} />
-                            <Space wrap size={[8, 8]}>
-                              <Tag>年级 {project.gradeCount}</Tag>
-                              <Tag>班级 {project.classCount}</Tag>
-                              <Tag>科目 {project.subjectCount}</Tag>
-                              <Tag>教师 {project.teacherCount}</Tag>
-                              <Tag>教室 {project.roomCount}</Tag>
-                              <Tag>需求 {project.requirementCount}</Tag>
-                              <Tag color={project.lessonCount > 0 ? "green" : "default"}>
-                                已排 {project.lessonCount}
-                              </Tag>
-                              <Tag color={project.unscheduledCount > 0 ? "orange" : "default"}>
-                                未排 {project.unscheduledCount}
-                              </Tag>
-                              <Tag color={project.conflictCount > 0 ? "red" : "default"}>
-                                冲突 {project.conflictCount}
-                              </Tag>
-                            </Space>
-                          </Col>
-                          <Col xs={24} md={12}>
-                            <div className="summary-text">
-                              <div>更新时间：{formatDateTime(project.updatedAt)}</div>
-                              <div>最近打开：{formatDateTime(project.lastOpenedAt)}</div>
-                            </div>
-                            <Space style={{ marginTop: 12 }}>
-                              <Button
-                                type="primary"
-                                icon={<FolderOpenOutlined />}
-                                loading={openProjectId === project.id}
-                                onClick={() => void openProject(project.id)}
-                              >
-                                打开
-                              </Button>
-                              <Button
-                                icon={<DownloadOutlined />}
-                                onClick={() =>
-                                  void projectService.exportProjectBackup(project.id, project.name).then(() => {
-                                    message.success("备份已导出");
-                                  }).catch((error) => {
-                                    message.error(`导出备份失败: ${String(error)}`);
-                                  })
-                                }
-                              >
-                                备份
-                              </Button>
-                              <Button
-                                icon={<EditOutlined />}
-                                onClick={() => {
-                                  setEditingProjectId(project.id);
-                                  form.setFieldsValue({
-                                    name: project.name,
-                                    schoolName: project.schoolName,
-                                    termName: project.termName,
-                                  });
-                                  setModalVisible(true);
-                                }}
-                              >
-                                编辑
-                              </Button>
-                              <Button
-                                icon={<CopyOutlined />}
-                                onClick={() => void handleDuplicate(project.id, project.name)}
-                              >
-                                复制
-                              </Button>
-                              <Button danger icon={<DeleteOutlined />} onClick={() => void handleDelete(project.id)}>
-                                删除
-                              </Button>
-                            </Space>
-                          </Col>
-                        </Row>
-                      </Card>
-                    ))}
-                  </Space>
-                )}
-              </Card>
-            </Col>
-          </Row>
-        </Content>
-      </Layout>
+        </header>
+        <main className="home-main">
+          <div className="home-intro">
+            <div><h1>学期项目</h1><p>打开一个学期，继续排课或调整现有课表。</p></div>
+            <Button size="large" type="primary" icon={<PlusOutlined />} onClick={() => setModalVisible(true)}>新建学期项目</Button>
+          </div>
+          <div className="home-stats">
+            <div><span className="metric-icon"><FolderOpenOutlined /></span><span>全部项目</span><strong>{projects.length}</strong></div>
+            <div><span className="metric-icon mint"><CheckCircleOutlined /></span><span>已排完</span><strong>{projects.filter((item) => item.status === "scheduled").length}</strong></div>
+            <div><span className="metric-icon amber"><ClockCircleOutlined /></span><span>有冲突或缺课</span><strong>{projects.filter((item) => item.conflictCount || item.unscheduledCount).length}</strong></div>
+          </div>
+          {loading ? (
+            <div className="center-shell"><Spin size="large" /></div>
+          ) : projects.length === 0 ? (
+            <div className="surface home-empty">
+              <CalendarOutlined />
+              <h2>还没有学期项目</h2>
+              <Button type="primary" icon={<PlusOutlined />} onClick={() => setModalVisible(true)}>新建第一个项目</Button>
+            </div>
+          ) : (
+            <div className="project-grid">
+              {projects.map((project) => (
+                <article className="surface project-tile" key={project.id}>
+                  <header>
+                    <span className="project-icon"><CalendarOutlined /></span>
+                    <span className={`project-status status-${project.status}`}>
+                      {project.status === "scheduled" ? "已排完" : project.status === "warning" ? "待处理" : "待排课"}
+                    </span>
+                    <Dropdown trigger={["click"]} menu={{ items: [
+                      { key: "edit", label: "编辑信息", icon: <EditOutlined /> },
+                      { key: "backup", label: "导出备份", icon: <DownloadOutlined /> },
+                      { key: "duplicate", label: "复制项目", icon: <CopyOutlined /> },
+                      { type: "divider" },
+                      { key: "delete", label: "删除项目", icon: <DeleteOutlined />, danger: true },
+                    ], onClick: ({ key }) => {
+                      if (key === "edit") {
+                        setEditingProjectId(project.id);
+                        form.setFieldsValue({ name: project.name, schoolName: project.schoolName, termName: project.termName });
+                        setModalVisible(true);
+                      } else if (key === "backup") {
+                        void projectService.exportProjectBackup(project.id, project.name).then((exported) => {
+                          if (exported) message.success("备份已导出");
+                        }).catch((error) => message.error(`导出备份失败: ${String(error)}`));
+                      } else if (key === "duplicate") {
+                        void handleDuplicate(project.id, project.name);
+                      } else if (key === "delete") {
+                        modal.confirm({ title: "删除这个学期项目？", content: "如需保留课表，请先导出备份。",
+                          okText: "删除", cancelText: "取消", okButtonProps: { danger: true }, onOk: () => handleDelete(project.id) });
+                      }
+                    } }}>
+                      <Button type="text" icon={<EllipsisOutlined />} aria-label={`${project.name}的更多操作`} />
+                    </Dropdown>
+                  </header>
+                  <h2>{project.name}</h2>
+                  <p>{[project.schoolName, project.termName].filter(Boolean).join(" · ")}</p>
+                  <dl className="project-numbers">
+                    <div><dt>班级</dt><dd>{project.classCount}</dd></div>
+                    <div><dt>教师</dt><dd>{project.teacherCount}</dd></div>
+                    <div><dt>课程需求</dt><dd>{project.requirementCount}</dd></div>
+                  </dl>
+                  {project.status === "warning" && <p className="project-issues">{project.conflictCount} 项冲突 · {project.unscheduledCount} 项未完成需求</p>}
+                  <footer>
+                    <span>更新于 {formatDateTime(project.updatedAt)}</span>
+                    <Button type="primary" ghost loading={openProjectId === project.id}
+                      onClick={() => void openProject(project.id)}>打开工作台 <ArrowRightOutlined /></Button>
+                  </footer>
+                </article>
+              ))}
+            </div>
+          )}
+        </main>
+      </div>
 
       <Modal
         title={editingProjectId ? "编辑项目" : "新建项目"}
@@ -346,7 +258,7 @@ function App() {
           </Form.Item>
         </Form>
       </Modal>
-    </AntdApp>
+    </>
   );
 }
 
