@@ -288,7 +288,14 @@ fn delete_project(project_id: String, state: State<AppState>) -> Result<(), Stri
 
 #[tauri::command]
 fn duplicate_project(project_id: String, new_name: Option<String>, state: State<AppState>) -> Result<ProjectDocument, String> {
-    let mut source = load_project(project_id, state.clone())?;
+    let source = load_project(project_id, state.clone())?;
+    save_project(duplicate_project_document(source, new_name), state)
+}
+
+fn duplicate_project_document(
+    mut source: ProjectDocument,
+    new_name: Option<String>,
+) -> ProjectDocument {
     let now = timestamp_now();
     source.meta.id = generate_id();
     source.meta.name = new_name.unwrap_or_else(|| format!("{} - 副本", source.meta.name));
@@ -305,7 +312,7 @@ fn duplicate_project(project_id: String, new_name: Option<String>, state: State<
     });
     let class_id_map = reassign_class_ids(&mut source.classes);
     let subject_id_map = reassign_subject_ids(&mut source.subjects);
-    let teacher_id_map = reassign_teacher_ids(&mut source.teachers);
+    let teacher_id_map = reassign_teacher_ids(&mut source.teachers, &subject_id_map);
     let room_id_map = reassign_room_ids(&mut source.rooms);
 
     let mut requirement_id_map = HashMap::new();
@@ -344,7 +351,13 @@ fn duplicate_project(project_id: String, new_name: Option<String>, state: State<
             .unwrap_or_default();
     });
 
-    save_project(source, state)
+    for item in &mut source.schedule.unscheduled {
+        item.requirement_id = requirement_id_map.get(&item.requirement_id).cloned().unwrap_or_default();
+        item.class_id = class_id_map.get(&item.class_id).cloned().unwrap_or_default();
+        item.subject_id = subject_id_map.get(&item.subject_id).cloned().unwrap_or_default();
+    }
+
+    source
 }
 
 #[tauri::command]
@@ -692,12 +705,19 @@ fn reassign_subject_ids(items: &mut [Subject]) -> HashMap<String, String> {
     mapping
 }
 
-fn reassign_teacher_ids(items: &mut [Teacher]) -> HashMap<String, String> {
+fn reassign_teacher_ids(
+    items: &mut [Teacher],
+    subject_id_map: &HashMap<String, String>,
+) -> HashMap<String, String> {
     let mut mapping = HashMap::new();
     for item in items {
         let original = item.id.clone();
         item.id = generate_id();
         mapping.insert(original, item.id.clone());
+        item.subject_ids = item.subject_ids
+            .iter()
+            .filter_map(|id| subject_id_map.get(id).cloned())
+            .collect();
     }
     mapping
 }
@@ -851,11 +871,90 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keeps_teacher_subjects_schedulable() {
+        let mut original = demo_project();
+        let mut second = original.subjects[0].clone();
+        second.id = "other-subject".into();
+        original.teachers[0].subject_ids.insert(0, second.id.clone());
+        original.subjects.push(second);
+        let original_links = original.teachers[0].subject_ids.clone();
+
+        let mut copy = duplicate_project_document(original.clone(), None);
+        sanitize_project(&mut copy); // save_project applies this before writing the copy.
+        assert_eq!(
+            copy.teachers[0].subject_ids,
+            [copy.subjects[1].id.clone(), copy.subjects[0].id.clone()]
+        );
+        assert!(copy.teachers[0].subject_ids.iter().all(|id| !original_links.contains(id)));
+        assert_eq!(original.teachers[0].subject_ids, original_links);
+        let generated = generate_schedule(copy, None).unwrap();
+        assert!(!generated.schedule.lessons.is_empty());
+        assert!(generated.schedule.unscheduled.is_empty());
+    }
+
+    #[test]
+    fn duplicate_keeps_unscheduled_reason_after_save_refresh() {
+        let mut project = demo_project(); // One requirement with four weekly periods.
+        project.teachers[0].max_lessons_per_week = 3;
+        let original = generate_schedule(project, None).unwrap();
+        let before = original.schedule.unscheduled[0].clone();
+        assert!(before.reason.contains("周课时上限"));
+
+        let mut copy = duplicate_project_document(original, None);
+        // save_project sanitizes references, then rebuilds the list of missing periods.
+        sanitize_project(&mut copy);
+        refresh_schedule(&mut copy, true);
+        assert_eq!(copy.schedule.unscheduled.len(), 1);
+        let after = &copy.schedule.unscheduled[0];
+        assert_eq!(after.reason, before.reason);
+        assert_eq!(after.remaining_lessons, 1);
+        assert_eq!(after.requirement_id, copy.requirements[0].id);
+        assert_eq!(after.class_id, copy.classes[0].id);
+        assert_eq!(after.subject_id, copy.subjects[0].id);
+        assert_ne!(after.requirement_id, before.requirement_id);
+        assert_ne!(after.class_id, before.class_id);
+        assert_ne!(after.subject_id, before.subject_id);
+    }
+
+    #[test]
     fn generates_schedule_lessons() {
         let project = demo_project();
         let schedule = build_schedule(&project, ReplanMode::All).expect("schedule should generate");
         assert!(!schedule.lessons.is_empty());
         assert!(schedule.conflicts.is_empty());
+    }
+
+    #[test]
+    fn reserves_the_only_available_period_for_a_tied_requirement() {
+        let mut project = demo_project();
+        project.format.days_per_week = 1;
+        project.format.periods_per_day = 2;
+        project.requirements[0].weekly_lessons = 1;
+        let flexible_id = project.requirements[0].id.clone();
+
+        let tight_subject = Subject { id: generate_id(), ..project.subjects[0].clone() };
+        let tight_teacher = Teacher {
+            id: generate_id(),
+            subject_ids: vec![tight_subject.id.clone()],
+            unavailable_slots: vec![TimeSlot { day: 1, period: 2 }],
+            ..project.teachers[0].clone()
+        };
+        let tight_id = generate_id();
+        project.requirements.push(Requirement {
+            id: tight_id.clone(),
+            subject_id: tight_subject.id.clone(),
+            assigned_teacher_id: Some(tight_teacher.id.clone()),
+            ..project.requirements[0].clone()
+        });
+        project.subjects.push(tight_subject);
+        project.teachers.push(tight_teacher);
+
+        let schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        assert!(schedule.unscheduled.is_empty());
+        assert!(schedule.conflicts.is_empty());
+        assert_eq!(schedule.lessons.len(), 2);
+        assert!(schedule.lessons.iter().any(|l| l.requirement_id == tight_id && l.period == 1));
+        assert!(schedule.lessons.iter().any(|l| l.requirement_id == flexible_id && l.period == 2));
     }
 
     #[test]
@@ -898,6 +997,29 @@ mod tests {
         let mut legacy = serde_json::to_value(locked).unwrap();
         legacy.as_object_mut().unwrap().remove("locked");
         assert!(!serde_json::from_value::<Lesson>(legacy).unwrap().locked);
+    }
+
+    #[test]
+    fn repairs_only_missing_periods_alongside_a_satisfied_requirement() {
+        let mut project = demo_project();
+        project.requirements[0].weekly_lessons = 2;
+        project.requirements[0].prefer_double_periods = true;
+        let first_id = project.requirements[0].id.clone();
+        let second_id = generate_id();
+        project.requirements.push(Requirement { id: second_id.clone(), ..project.requirements[0].clone() });
+        project.schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        assert_eq!(project.schedule.lessons.len(), 2);
+        let first = project.schedule.lessons.iter().find(|l| l.requirement_id == first_id).unwrap().id.clone();
+        let partial = project.schedule.lessons.iter_mut().find(|l| l.requirement_id == second_id).unwrap();
+        partial.duration = 1;
+        let partial_id = partial.id.clone();
+
+        let repaired = build_schedule(&project, ReplanMode::Issues).unwrap();
+        assert!(repaired.unscheduled.is_empty() && repaired.conflicts.is_empty());
+        assert_eq!(repaired.lessons.len(), 3);
+        assert!(repaired.lessons.iter().any(|l| l.id == first && l.duration == 2));
+        assert!(repaired.lessons.iter().any(|l| l.id == partial_id && l.duration == 1));
+        assert_eq!(repaired.lessons.iter().filter(|l| l.requirement_id == second_id).map(|l| l.duration).sum::<u8>(), 2);
     }
 
     #[test]
