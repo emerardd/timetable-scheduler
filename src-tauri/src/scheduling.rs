@@ -36,7 +36,9 @@ pub(crate) fn build_schedule(project: &ProjectDocument, mode: ReplanMode) -> Res
     if let Some(conflict) = locked_report.conflicts.first() {
         return Err(format!("请先调整或解锁无法保留的课程：{}", conflict.message));
     }
+    let mut retained_periods: HashMap<&str, u32> = HashMap::new();
     for lesson in &lessons {
+        *retained_periods.entry(lesson.requirement_id.as_str()).or_default() += u32::from(lesson.duration);
         occupy_slots(&mut class_slots, &lesson.class_id, lesson.day, lesson.period, lesson.duration);
         occupy_slots(&mut teacher_slots, &lesson.teacher_id, lesson.day, lesson.period, lesson.duration);
         occupy_slots(&mut room_slots, &lesson.room_id, lesson.day, lesson.period, lesson.duration);
@@ -51,6 +53,11 @@ pub(crate) fn build_schedule(project: &ProjectDocument, mode: ReplanMode) -> Res
         let subject = subject_map
             .get(requirement.subject_id.as_str())
             .ok_or_else(|| "课程需求缺少科目".to_string())?;
+        // A satisfied requirement cannot consume another slot. Keep validating its
+        // references above, but leave it out of candidate selection and tie scoring.
+        if retained_periods.get(requirement.id.as_str()).copied().unwrap_or(0) == u32::from(requirement.weekly_lessons) {
+            continue;
+        }
         let teachers = available_teachers(requirement, project);
         let rooms = available_rooms(requirement, class, subject, project);
         let key = (teachers.len(), rooms.len(), std::cmp::Reverse(requirement.weekly_lessons));

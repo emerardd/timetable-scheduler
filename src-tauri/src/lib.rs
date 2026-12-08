@@ -351,6 +351,12 @@ fn duplicate_project_document(
             .unwrap_or_default();
     });
 
+    for item in &mut source.schedule.unscheduled {
+        item.requirement_id = requirement_id_map.get(&item.requirement_id).cloned().unwrap_or_default();
+        item.class_id = class_id_map.get(&item.class_id).cloned().unwrap_or_default();
+        item.subject_id = subject_id_map.get(&item.subject_id).cloned().unwrap_or_default();
+    }
+
     source
 }
 
@@ -887,6 +893,30 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_keeps_unscheduled_reason_after_save_refresh() {
+        let mut project = demo_project(); // One requirement with four weekly periods.
+        project.teachers[0].max_lessons_per_week = 3;
+        let original = generate_schedule(project, None).unwrap();
+        let before = original.schedule.unscheduled[0].clone();
+        assert!(before.reason.contains("周课时上限"));
+
+        let mut copy = duplicate_project_document(original, None);
+        // save_project sanitizes references, then rebuilds the list of missing periods.
+        sanitize_project(&mut copy);
+        refresh_schedule(&mut copy, true);
+        assert_eq!(copy.schedule.unscheduled.len(), 1);
+        let after = &copy.schedule.unscheduled[0];
+        assert_eq!(after.reason, before.reason);
+        assert_eq!(after.remaining_lessons, 1);
+        assert_eq!(after.requirement_id, copy.requirements[0].id);
+        assert_eq!(after.class_id, copy.classes[0].id);
+        assert_eq!(after.subject_id, copy.subjects[0].id);
+        assert_ne!(after.requirement_id, before.requirement_id);
+        assert_ne!(after.class_id, before.class_id);
+        assert_ne!(after.subject_id, before.subject_id);
+    }
+
+    #[test]
     fn generates_schedule_lessons() {
         let project = demo_project();
         let schedule = build_schedule(&project, ReplanMode::All).expect("schedule should generate");
@@ -967,6 +997,29 @@ mod tests {
         let mut legacy = serde_json::to_value(locked).unwrap();
         legacy.as_object_mut().unwrap().remove("locked");
         assert!(!serde_json::from_value::<Lesson>(legacy).unwrap().locked);
+    }
+
+    #[test]
+    fn repairs_only_missing_periods_alongside_a_satisfied_requirement() {
+        let mut project = demo_project();
+        project.requirements[0].weekly_lessons = 2;
+        project.requirements[0].prefer_double_periods = true;
+        let first_id = project.requirements[0].id.clone();
+        let second_id = generate_id();
+        project.requirements.push(Requirement { id: second_id.clone(), ..project.requirements[0].clone() });
+        project.schedule = build_schedule(&project, ReplanMode::All).unwrap();
+        assert_eq!(project.schedule.lessons.len(), 2);
+        let first = project.schedule.lessons.iter().find(|l| l.requirement_id == first_id).unwrap().id.clone();
+        let partial = project.schedule.lessons.iter_mut().find(|l| l.requirement_id == second_id).unwrap();
+        partial.duration = 1;
+        let partial_id = partial.id.clone();
+
+        let repaired = build_schedule(&project, ReplanMode::Issues).unwrap();
+        assert!(repaired.unscheduled.is_empty() && repaired.conflicts.is_empty());
+        assert_eq!(repaired.lessons.len(), 3);
+        assert!(repaired.lessons.iter().any(|l| l.id == first && l.duration == 2));
+        assert!(repaired.lessons.iter().any(|l| l.id == partial_id && l.duration == 1));
+        assert_eq!(repaired.lessons.iter().filter(|l| l.requirement_id == second_id).map(|l| l.duration).sum::<u8>(), 2);
     }
 
     #[test]
