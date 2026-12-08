@@ -43,26 +43,48 @@ pub(crate) fn build_schedule(project: &ProjectDocument, mode: ReplanMode) -> Res
         *teacher_loads.entry(lesson.teacher_id.clone()).or_default() += u32::from(lesson.duration);
     }
 
-    let mut requirements = project.requirements.clone();
-    requirements.sort_by_key(|item| {
-        let teacher_count = available_teachers(item, project).len();
-        let room_count = class_map
-            .get(item.class_id.as_str())
-            .zip(subject_map.get(item.subject_id.as_str()))
-            .map_or(0, |(class, subject)| available_rooms(item, class, subject, project).len());
-        (teacher_count, room_count, std::cmp::Reverse(item.weekly_lessons))
-    });
-
-    for requirement in requirements {
+    let mut requirements = Vec::with_capacity(project.requirements.len());
+    for requirement in &project.requirements {
         let class = class_map
             .get(requirement.class_id.as_str())
             .ok_or_else(|| "课程需求缺少班级".to_string())?;
         let subject = subject_map
             .get(requirement.subject_id.as_str())
             .ok_or_else(|| "课程需求缺少科目".to_string())?;
-        let teacher_candidates = available_teachers(&requirement, project);
-        let room_candidates = available_rooms(&requirement, class, subject, project);
+        let teachers = available_teachers(requirement, project);
+        let rooms = available_rooms(requirement, class, subject, project);
+        let key = (teachers.len(), rooms.len(), std::cmp::Reverse(requirement.weekly_lessons));
+        requirements.push((key, requirement, teachers, rooms));
+    }
+    requirements.sort_by_key(|entry| entry.0);
+    // Only break ties: give the requirement with fewer legal single-period placements first choice.
+    for tied in requirements.chunk_by_mut(|a, b| a.0 == b.0) {
+        if tied.len() < 2 || tied[0].2.is_empty() || tied[0].3.is_empty() {
+            continue;
+        }
+        tied.sort_by_cached_key(|(_, req, teachers, rooms)| {
+            if lessons.is_empty()
+                && teachers.iter().any(|t| t.max_lessons_per_week > 0 && t.unavailable_slots.is_empty())
+                && rooms.iter().any(|r| r.unavailable_slots.is_empty())
+            {
+                return usize::from(project.format.days_per_week) * usize::from(project.format.periods_per_day);
+            }
+            let mut count = 0;
+            for day in 1..=project.format.days_per_week {
+                for period in 1..=project.format.periods_per_day {
+                    if is_slot_free(&class_slots, &req.class_id, day, period, 1)
+                        && teachers.iter().any(|t| teacher_available(t, &teacher_loads, &teacher_slots, day, period, 1))
+                        && rooms.iter().any(|r| room_available(r, &room_slots, day, period, 1))
+                    {
+                        count += 1;
+                    }
+                }
+            }
+            count
+        });
+    }
 
+    for (_, requirement, teacher_candidates, room_candidates) in requirements {
         let mut day_loads = vec![0_u16; usize::from(project.format.days_per_week)];
         let mut scheduled = 0_u16;
         for lesson in lessons.iter().filter(|lesson| lesson.requirement_id == requirement.id) {
@@ -106,16 +128,10 @@ pub(crate) fn build_schedule(project: &ProjectDocument, mode: ReplanMode) -> Res
                         {
                             continue;
                         }
-                        let teacher = teacher_candidates.iter().find(|teacher| {
-                            teacher_loads.get(&teacher.id).copied().unwrap_or(0) + u32::from(duration)
-                                <= u32::from(teacher.max_lessons_per_week)
-                                && !slot_blocked(&teacher.unavailable_slots, day, period, duration)
-                                && is_slot_free(&teacher_slots, &teacher.id, day, period, duration)
-                        });
-                        let room = room_candidates.iter().find(|room| {
-                            !slot_blocked(&room.unavailable_slots, day, period, duration)
-                                && is_slot_free(&room_slots, &room.id, day, period, duration)
-                        });
+                        let teacher = teacher_candidates.iter()
+                            .find(|t| teacher_available(t, &teacher_loads, &teacher_slots, day, period, duration));
+                        let room = room_candidates.iter()
+                            .find(|r| room_available(r, &room_slots, day, period, duration));
                         if let (Some(teacher), Some(room)) = (teacher, room) {
                             placement = Some((day, period, duration, *teacher, *room));
                             break 'search;
@@ -146,9 +162,9 @@ pub(crate) fn build_schedule(project: &ProjectDocument, mode: ReplanMode) -> Res
 
         if scheduled < requirement.weekly_lessons {
             unscheduled.push(UnscheduledRequirement {
-                requirement_id: requirement.id,
-                class_id: requirement.class_id,
-                subject_id: requirement.subject_id,
+                requirement_id: requirement.id.clone(),
+                class_id: requirement.class_id.clone(),
+                subject_id: requirement.subject_id.clone(),
                 remaining_lessons: requirement.weekly_lessons - scheduled,
                 reason: if teacher_candidates.iter().all(|teacher| {
                     teacher_loads.get(&teacher.id).copied().unwrap_or(0) >= u32::from(teacher.max_lessons_per_week)
@@ -370,17 +386,17 @@ fn collect_slot_conflicts(
     message: &str,
     conflicts: &mut Vec<ScheduleConflict>,
 ) {
-    let mut slots: Vec<_> = map.into_iter().collect();
-    slots.sort_by_key(|((owner, day, period), _)| (*day, *period, owner.clone()));
-    for ((_owner, day, period), lesson_ids) in slots {
-        if lesson_ids.len() > 1 {
-            conflicts.push(ScheduleConflict {
-                severity: "error".to_string(),
-                kind: kind.to_string(),
-                message: format!("周{}第{period}节，{message}", day_name(day)),
-                lesson_ids,
-            });
-        }
+    let mut slots: Vec<_> = map.into_iter().filter(|(_, ids)| ids.len() > 1).collect();
+    slots.sort_unstable_by(|((owner_a, day_a, period_a), _), ((owner_b, day_b, period_b), _)| {
+        (day_a, period_a, owner_a).cmp(&(day_b, period_b, owner_b))
+    });
+    for ((_, day, period), lesson_ids) in slots {
+        conflicts.push(ScheduleConflict {
+            severity: "error".to_string(),
+            kind: kind.to_string(),
+            message: format!("周{}第{period}节，{message}", day_name(day)),
+            lesson_ids,
+        });
     }
 }
 
@@ -427,6 +443,20 @@ fn room_matches_requirement(requirement: &Requirement, class: &Class, subject: &
         && (!subject.requires_special_room || room.room_type != "普通教室")
 }
 
+fn teacher_available(
+    teacher: &Teacher, loads: &HashMap<String, u32>, slots: &HashSet<(String, u8, u8)>,
+    day: u8, period: u8, duration: u8,
+) -> bool {
+    loads.get(&teacher.id).copied().unwrap_or(0) + u32::from(duration) <= u32::from(teacher.max_lessons_per_week)
+        && !slot_blocked(&teacher.unavailable_slots, day, period, duration)
+        && is_slot_free(slots, &teacher.id, day, period, duration)
+}
+
+fn room_available(room: &Room, slots: &HashSet<(String, u8, u8)>, day: u8, period: u8, duration: u8) -> bool {
+    !slot_blocked(&room.unavailable_slots, day, period, duration)
+        && is_slot_free(slots, &room.id, day, period, duration)
+}
+
 fn slot_blocked(slots: &[TimeSlot], day: u8, period: u8, duration: u8) -> bool {
     (0..duration).any(|offset| {
         let current_period = period + offset;
@@ -457,5 +487,42 @@ pub(crate) fn empty_schedule() -> ScheduleData {
             scheduled_lessons: 0,
             unscheduled_count: 0,
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slot_conflicts_exclude_singletons_and_preserve_order() {
+        let mut slots = HashMap::new();
+        for i in 0..100 {
+            slots.insert((format!("single-{i}"), 1, 1), vec![format!("lesson-{i}")]);
+        }
+        // Deliberately mix the days, periods and owners; lesson IDs stay in input order.
+        for (owner, day, period, ids) in [
+            ("zeta", 2, 1, ["d", "c"]),
+            ("alpha", 1, 3, ["b", "a"]),
+            ("zeta", 1, 2, ["z", "y"]),
+            ("alpha", 1, 2, ["x", "w"]),
+        ] {
+            slots.insert((owner.to_owned(), day, period), ids.map(str::to_owned).to_vec());
+        }
+        let mut conflicts = Vec::new();
+        collect_slot_conflicts(slots, "classConflict", "重叠", &mut conflicts);
+
+        assert_eq!(conflicts.len(), 4);
+        for (conflict, (message, ids)) in conflicts.iter().zip([
+            ("周一第2节，重叠", ["x", "w"]),
+            ("周一第2节，重叠", ["z", "y"]),
+            ("周一第3节，重叠", ["b", "a"]),
+            ("周二第1节，重叠", ["d", "c"]),
+        ]) {
+            assert_eq!(conflict.severity, "error");
+            assert_eq!(conflict.kind, "classConflict");
+            assert_eq!(conflict.message, message);
+            assert!(conflict.lesson_ids.iter().map(String::as_str).eq(ids));
+        }
     }
 }
